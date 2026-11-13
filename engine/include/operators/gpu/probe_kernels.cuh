@@ -72,7 +72,8 @@ namespace SSB_GPU
         // Metadata
         int num_tuples,
         int total_groups, // Explicit Total Groups (1 = Scalar, >1 = Vector)
-        unsigned long long *__restrict__ global_res)
+        unsigned long long *__restrict__ global_res,
+        unsigned long long *__restrict__ global_partial)
     {
         // Registers
         int items[ITEMS_PER_THREAD];
@@ -179,12 +180,36 @@ namespace SSB_GPU
         // =========================================================
         if (total_groups == 1)
         {
-            // [Fix] Ensure no stray calls here. BlockReduceSum logic is fine.
+            // [Opt] Two-level reduction: write per-block partial, reduce in a second pass.
             __shared__ long long shared_mem[32];
             long long block_total = BlockReduceSum<long long, BLOCK_THREADS>(thread_sum, shared_mem);
             if (threadIdx.x == 0) {
-                atomicAdd(&global_res[0], (unsigned long long)block_total);
+                global_partial[blockIdx.x] = (unsigned long long)block_total;
             }
+        }
+    }
+
+    // =========================================================
+    // 3. Partial Reduction Kernel (Two-Level Reduction, Scalar)
+    //    Reduces per-block partials written by ProbeDenseKernel
+    //    into a single scalar result, avoiding same-address atomics.
+    // =========================================================
+    template <int BLOCK_THREADS>
+    __global__ void ReducePartialKernel(
+        const unsigned long long *__restrict__ partial,
+        unsigned long long *__restrict__ out,
+        int num_blocks)
+    {
+        unsigned long long sum = 0;
+        for (int i = threadIdx.x; i < num_blocks; i += BLOCK_THREADS) {
+            sum += partial[i];
+        }
+
+        __shared__ unsigned long long shared_mem[32];
+        unsigned long long block_total = BlockReduceSum<unsigned long long, BLOCK_THREADS>(sum, shared_mem);
+
+        if (threadIdx.x == 0) {
+            out[0] = block_total;
         }
     }
 

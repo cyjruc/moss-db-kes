@@ -2160,6 +2160,7 @@ public:
         CHECK_CUDA(cudaEventCreate(&gpu_start));
         CHECK_CUDA(cudaEventCreate(&gpu_stop));
         CHECK_CUDA(cudaEventRecord(gpu_start)); // 启动 GPU 计时
+        auto cpu_prep_t0 = std::chrono::high_resolution_clock::now();
         std::cout << "[Phase 1] Executing OLAP Operations..." << std::endl;
 
         std::map<std::string, FilterResult> dimension_bitmaps;
@@ -2328,6 +2329,9 @@ public:
         }
         
         // =========================================================
+        auto t_olap = std::chrono::high_resolution_clock::now();
+        std::cout << "[Time]   OLAP-loop: " << std::chrono::duration<double,std::milli>(t_olap - cpu_prep_t0).count() << " ms" << std::endl;
+
         // Phase 2: Dynamic Join Assembly (Wiring FKs to Bitmaps & Strides)
         // =========================================================
         const int MAX_JOINS = 5;
@@ -2467,6 +2471,9 @@ public:
         std::cout << "[Aggregation] Total Group Space Size: " << total_groups << std::endl;
 
         // =========================================================
+        auto t_join = std::chrono::high_resolution_clock::now();
+        std::cout << "[Time]   JoinAssembly+Strides: " << std::chrono::duration<double,std::milli>(t_join - t_olap).count() << " ms" << std::endl;
+
         // Phase 3: Prepare Aggregation Columns (With Schema & Lookup Resolution)
         // =========================================================
         if (plan.aggregations.empty())
@@ -2573,6 +2580,9 @@ public:
         }
 
         // =========================================================
+        auto t_resolve = std::chrono::high_resolution_clock::now();
+        std::cout << "[Time]   ColumnResolve: " << std::chrono::duration<double,std::milli>(t_resolve - t_join).count() << " ms" << std::endl;
+
         // Phase 4: Launch GPU Kernel
         // =========================================================
 
@@ -2595,6 +2605,12 @@ public:
         size_t lo_rows = column_store.num_lineorder_rows;
         int grid_size = (lo_rows + (BLOCK * ITEMS) - 1) / (BLOCK * ITEMS);
 
+        // [Opt] Two-level reduction: per-block partial buffer for scalar aggregation.
+        unsigned long long *d_partial = nullptr;
+        if (total_groups == 1) {
+            CHECK_CUDA(cudaMalloc(&d_partial, static_cast<size_t>(grid_size) * sizeof(unsigned long long)));
+        }
+
         std::cout << "[Kernel Launch] ProbeDenseKernel Grid=" << grid_size
                   << ", Groups=" << total_groups
                   << ", JoinSlots=" << MAX_JOINS << " (Active supported)" << std::endl;
@@ -2605,6 +2621,10 @@ public:
             if (plan.aggregations[0].op == "*") agg_op = SSB_GPU::AggOp::PRODUCT;
             else if (plan.aggregations[0].op == "-") agg_op = SSB_GPU::AggOp::SUBTRACT;
         }
+
+        auto cpu_prep_t1 = std::chrono::high_resolution_clock::now();
+        double cpu_prep_ms = std::chrono::duration<double, std::milli>(cpu_prep_t1 - cpu_prep_t0).count();
+        std::cout << "[Time] CPU Prep (OLAP+join+resolve+upload): " << cpu_prep_ms << " ms" << std::endl;
 
         // 4. Dispatch Kernel based on Aggregation Type & Schema
 
@@ -2624,7 +2644,7 @@ public:
                     (const int *)d_fks[3], d_maps[3], d_strides[3],
                     (const void *)col1.data_ptr, (const void *)col1.lookup_ptr,
                     (const void *)col2.data_ptr, (const void *)col2.lookup_ptr,
-                    lo_rows, total_groups, d_results);
+                    lo_rows, total_groups, d_results, d_partial);
             } 
             else { // Default to PRODUCT for Dual Column (Q1)
                 std::cout << "  -> Mode: Dual Column PRODUCT (e.g., Q1 Revenue)" << std::endl;
@@ -2639,7 +2659,7 @@ public:
                     (const int8_t *)d_fks[3], d_maps[3], d_strides[3],
                     (const void *)col1.data_ptr, (const void *)col1.lookup_ptr,
                     (const void *)col2.data_ptr, (const void *)col2.lookup_ptr,
-                    lo_rows, total_groups, d_results);
+                    lo_rows, total_groups, d_results, d_partial);
             }
         }
         // Scenario B: Single-Column Aggregation (e.g., Q2/Q3: Sum(Revenue))
@@ -2657,7 +2677,7 @@ public:
                 (const int *)d_fks[3], d_maps[3], d_strides[3],
                 (const void *)col1.data_ptr, (const void *)col1.lookup_ptr,
                 nullptr, nullptr,
-                lo_rows, total_groups, d_results);
+                lo_rows, total_groups, d_results, d_partial);
         }
         else
         {
@@ -2665,6 +2685,11 @@ public:
         }
 
         CHECK_KERNEL();
+        // [Opt] Two-level reduction: reduce per-block partials into scalar result.
+        if (total_groups == 1) {
+            SSB_GPU::ReducePartialKernel<BLOCK><<<1, BLOCK>>>(d_partial, d_results, grid_size);
+            CHECK_KERNEL();
+        }
         //total_timer.print();
         //输出执行时间
         CHECK_CUDA(cudaEventRecord(gpu_stop));
@@ -2683,6 +2708,8 @@ public:
         CHECK_CUDA(cudaMemcpy(h_result_agg.data(), d_results,
                               static_cast<size_t>(total_groups) * sizeof(unsigned long long),
                               cudaMemcpyDeviceToHost));
+
+        if (d_partial) { cudaFree(d_partial); d_partial = nullptr; }
 
         std::vector<ResultRow> final_results;
 
