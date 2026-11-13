@@ -2605,12 +2605,6 @@ public:
         size_t lo_rows = column_store.num_lineorder_rows;
         int grid_size = (lo_rows + (BLOCK * ITEMS) - 1) / (BLOCK * ITEMS);
 
-        // [Opt] Two-level reduction: per-block partial buffer for scalar aggregation.
-        unsigned long long *d_partial = nullptr;
-        if (total_groups == 1) {
-            CHECK_CUDA(cudaMalloc(&d_partial, static_cast<size_t>(grid_size) * sizeof(unsigned long long)));
-        }
-
         std::cout << "[Kernel Launch] ProbeDenseKernel Grid=" << grid_size
                   << ", Groups=" << total_groups
                   << ", JoinSlots=" << MAX_JOINS << " (Active supported)" << std::endl;
@@ -2644,7 +2638,7 @@ public:
                     (const int *)d_fks[3], d_maps[3], d_strides[3],
                     (const void *)col1.data_ptr, (const void *)col1.lookup_ptr,
                     (const void *)col2.data_ptr, (const void *)col2.lookup_ptr,
-                    lo_rows, total_groups, d_results, d_partial);
+                    lo_rows, total_groups, d_results);
             } 
             else { // Default to PRODUCT for Dual Column (Q1)
                 std::cout << "  -> Mode: Dual Column PRODUCT (e.g., Q1 Revenue)" << std::endl;
@@ -2659,7 +2653,7 @@ public:
                     (const int8_t *)d_fks[3], d_maps[3], d_strides[3],
                     (const void *)col1.data_ptr, (const void *)col1.lookup_ptr,
                     (const void *)col2.data_ptr, (const void *)col2.lookup_ptr,
-                    lo_rows, total_groups, d_results, d_partial);
+                    lo_rows, total_groups, d_results);
             }
         }
         // Scenario B: Single-Column Aggregation (e.g., Q2/Q3: Sum(Revenue))
@@ -2677,7 +2671,7 @@ public:
                 (const int *)d_fks[3], d_maps[3], d_strides[3],
                 (const void *)col1.data_ptr, (const void *)col1.lookup_ptr,
                 nullptr, nullptr,
-                lo_rows, total_groups, d_results, d_partial);
+                lo_rows, total_groups, d_results);
         }
         else
         {
@@ -2685,11 +2679,6 @@ public:
         }
 
         CHECK_KERNEL();
-        // [Opt] Two-level reduction: reduce per-block partials into scalar result.
-        if (total_groups == 1) {
-            SSB_GPU::ReducePartialKernel<BLOCK><<<1, BLOCK>>>(d_partial, d_results, grid_size);
-            CHECK_KERNEL();
-        }
         //total_timer.print();
         //输出执行时间
         CHECK_CUDA(cudaEventRecord(gpu_stop));
@@ -2708,8 +2697,6 @@ public:
         CHECK_CUDA(cudaMemcpy(h_result_agg.data(), d_results,
                               static_cast<size_t>(total_groups) * sizeof(unsigned long long),
                               cudaMemcpyDeviceToHost));
-
-        if (d_partial) { cudaFree(d_partial); d_partial = nullptr; }
 
         std::vector<ResultRow> final_results;
 
