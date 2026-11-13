@@ -1,0 +1,19 @@
+export MOSS_OG_ROOT=/home/chenyunjie/moss-og
+export OG_SOURCE="$MOSS_OG_ROOT/src/openGauss-server"
+export OG_BINARYLIBS="$(cat "$MOSS_OG_ROOT/records/binarylibs-root.txt")"
+export OG_GCC_ROOT="$OG_BINARYLIBS/buildtools/gcc7.3"
+export GAUSSHOME="$MOSS_OG_ROOT/openGauss"
+export PGDATA="$MOSS_OG_ROOT/pgdata"
+export PGHOST=127.0.0.1
+export PGPORT=25432
+export PGUSER=chenyunjie
+export PGDATABASE=postgres
+export CUDA_VISIBLE_DEVICES=1
+export GAUSSLOG="$MOSS_OG_ROOT/logs/gausslog"
+export LANG=C
+export LC_ALL=C
+export CC="$OG_GCC_ROOT/gcc/bin/gcc"
+export CXX="$OG_GCC_ROOT/gcc/bin/g++"
+export PATH="$MOSS_OG_ROOT/tools/bin:$GAUSSHOME/bin:$OG_GCC_ROOT/gcc/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+export LD_LIBRARY_PATH="$GAUSSHOME/lib:$OG_GCC_ROOT/gcc/lib64:$OG_GCC_ROOT/isl/lib:$OG_GCC_ROOT/mpc/lib:$OG_GCC_ROOT/mpfr/lib:$OG_GCC_ROOT/gmp/lib"
+unset PGSERVICE PGSERVICEFILE PGPASSFILE PGPASSWORD LD_PRELOAD

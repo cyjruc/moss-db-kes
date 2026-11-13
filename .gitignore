@@ -1,0 +1,21 @@
+# --- 运行时 / 数据 / 第三方（非代码，仅仓库根目录）---
+/data/
+/src/
+/deps/
+/downloads/
+/openGauss/
+/pgdata/
+/logs/
+/run/
+/records/
+
+# --- 编译产物 ---
+/engine/build/
+/engine/bin/
+/engine/lib/
+*.o
+*.a
+*.so
+*.fatbin
+*.cu.o
+*.log
